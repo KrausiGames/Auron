@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Threading.Channels;
@@ -61,19 +62,34 @@ sealed class NeuralVoice : IDisposable {
   var s=session;Interlocked.Increment(ref s.Count);
   if(!s.Text.Writer.TryWrite(new Job(text,rate)))Interlocked.Decrement(ref s.Count);
  }
+ static string PrepareConfig(){
+  // Older Windows Piper builds can misinterpret raw UTF-8 phoneme keys.
+  // ASCII JSON escapes preserve the exact Unicode scalar values.
+  var original=ModelPath+".json";
+  using var doc=JsonDocument.Parse(File.ReadAllBytes(original));
+  var map=doc.RootElement.GetProperty("phoneme_id_map");
+  foreach(var entry in map.EnumerateObject()){
+   int count=0;foreach(var rune in entry.Name.EnumerateRunes())count++;
+   if(count!=1)throw new IOException("Ungültiger Phonemschlüssel im Piper-Modell.");
+  }
+  var path=Path.Combine(Root,"voice-ascii.json");
+  var json=JsonSerializer.Serialize(doc.RootElement);
+  File.WriteAllText(path,json,new UTF8Encoding(false));
+  return path;
+ }
  async Task Produce(Session s){
   var ct=s.Cancel.Token;
   try{await foreach(var job in s.Text.Reader.ReadAllAsync(ct)){
    string wav=Path.Combine(Path.GetTempPath(),"auron-"+Guid.NewGuid().ToString("N")+".wav");
    try{
-    var psi=new ProcessStartInfo(Exe){WorkingDirectory=Path.GetDirectoryName(Exe)!,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardError=true,StandardInputEncoding=new UTF8Encoding(false)};
-    foreach(var arg in new[]{"--model",ModelPath,"--output_file",wav,"--length_scale",Math.Pow(1.09,-job.Rate).ToString("F3",CultureInfo.InvariantCulture),"--sentence_silence","0.12"})psi.ArgumentList.Add(arg);
+    var psi=new ProcessStartInfo(Exe){WorkingDirectory=Path.GetDirectoryName(Exe)!,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardError=true,StandardInputEncoding=new UTF8Encoding(false),StandardErrorEncoding=new UTF8Encoding(false)};
+    foreach(var arg in new[]{"--model",ModelPath,"--config",PrepareConfig(),"--output_file",wav,"--length_scale",Math.Pow(1.09,-job.Rate).ToString("F3",CultureInfo.InvariantCulture),"--sentence_silence","0.12"})psi.ArgumentList.Add(arg);
     using var p=Process.Start(psi)??throw new IOException("Piper startet nicht.");
     using var registration=ct.Register(()=>{try{if(!p.HasExited)p.Kill(true);}catch{}});
     var stderr=p.StandardError.ReadToEndAsync();
-    await p.StandardInput.WriteLineAsync(job.Text.Replace("\r"," ").Replace("\n"," "));p.StandardInput.Close();
+    await p.StandardInput.WriteLineAsync(job.Text.Normalize(NormalizationForm.FormC).Replace("\r"," ").Replace("\n"," "));p.StandardInput.Close();
     await p.WaitForExitAsync(ct);var diagnostic=await stderr;
-    if(p.ExitCode!=0||!File.Exists(wav))throw new IOException("Piper: "+diagnostic);
+    if(p.ExitCode!=0||!File.Exists(wav)||new FileInfo(wav).Length<=44)throw new IOException("Piper: "+diagnostic);
     await s.Audio.Writer.WriteAsync(new Audio(wav,job.Text),ct);wav="";
    }catch(OperationCanceledException){break;}catch(Exception ex){error(ex.Message);try{await s.Audio.Writer.WriteAsync(new Audio("",job.Text),ct);}catch(OperationCanceledException){break;}}
    finally{if(wav!="")try{File.Delete(wav);}catch{}}
@@ -84,7 +100,7 @@ sealed class NeuralVoice : IDisposable {
   try{await foreach(var audio in s.Audio.Reader.ReadAllAsync(ct)){
    try{
     if(audio.Path==""){
-     using var fallback=new System.Speech.Synthesis.SpeechSynthesizer();fallback.Volume=Volume;
+     using var fallback=new System.Speech.Synthesis.SpeechSynthesizer();fallback.Volume=Volume;foreach(var voice in fallback.GetInstalledVoices()){if(voice.Enabled&&voice.VoiceInfo.Culture.TwoLetterISOLanguageName=="de"){fallback.SelectVoice(voice.VoiceInfo.Name);break;}}
      using var registration=ct.Register(()=>{try{fallback.SpeakAsyncCancelAll();}catch{}});
      fallback.SpeakAsync(audio.Text);while(fallback.State==System.Speech.Synthesis.SynthesizerState.Speaking)await Task.Delay(50,ct);
     }else{
