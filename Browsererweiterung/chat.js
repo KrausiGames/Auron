@@ -1,5 +1,5 @@
 (()=>{
-if(globalThis.auronV027)return;globalThis.auronV027=true;
+if(globalThis.auronV028)return;globalThis.auronV028=true;
 let state;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const visible=e=>!!e&&e.getClientRects().length>0;
@@ -26,6 +26,8 @@ const answerText=n=>{
 const lastAnswer=()=>answers().at(-1);
 const sendButton=f=>[...document.querySelectorAll('#composer-submit-button,[data-testid="send-button"],[data-testid="composer-submit-button"],button[aria-label="Send prompt"],button[aria-label="Nachricht senden"],button[aria-label="Send"],button[aria-label="Senden"]'),...((f?.closest('form'))?.querySelectorAll('button[type=submit]')??[])].find(b=>visible(b)&&!b.disabled&&b.getAttribute('aria-disabled')!=='true');
 const req=(s,type,extra={})=>chrome.runtime.sendMessage({type,key:s.key,connection:s.connection,...extra});
+const currentRoute=()=>typeof location==='undefined'?'':location.pathname;
+function routeOK(a){const now=currentRoute();if(now===a.route)return true;if(a.route==='/'&&/^\/c\//.test(now)&&a.owned){a.route=now;return true;}return false;}
 async function report(s,stage){if(s.stage===stage)return;s.stage=stage;await req(s,'status',{reply:{stage}});}
 function stop(){if(state){const s=state;state=null;clearInterval(s.timer);s.observer?.disconnect();req(s,'disconnect').catch(()=>{});}}
 function fill(f,t){
@@ -44,6 +46,15 @@ const matches=(actual,expected)=>{const a=comparable(actual),b=comparable(expect
 const same=(a,b)=>normalize(a)===normalize(b);
 const userKey=e=>e.dataset?.messageId||e.closest?.('[data-message-id]')?.dataset?.messageId||null;
 const answerKey=e=>userKey(e)||e.closest?.('[data-testid^="conversation-turn-"]')?.getAttribute('data-testid')||null;
+async function deliver(s,id,v,manual=false){
+ if(state!==s)return {ok:false,error:'Chat nicht verbunden'};
+ // Both paths use exactly the same authenticated reply endpoint and question ID.
+ const confirm=await req(s,'confirm',{sent:true,reply:{id}});
+ if(state!==s)return {ok:false,error:'Verbindung gewechselt'};
+ const out=await req(s,'reply',{reply:{id,text:v.slice(0,16000),final:true}});
+ if(out?.ok){s.attempt=null;await report(s,manual?'Antwort manuell übernommen':'Antwort automatisch übernommen');return {ok:true};}
+ return {ok:false,error:out?.error||confirm?.error||'Keine Rückmeldung'};
+}
 async function poll(s){
  if(state!==s||s.running)return;s.running=true;
  try{
@@ -52,9 +63,10 @@ async function poll(s){
  if(!id){s.attempt=null;if(!busy())await report(s,field()?'Chat bereit':'Eingabefeld nicht gefunden');return;}
  let a=s.attempt;
  if(!a||a.id!==id){
- a=s.attempt={id,text:t,beforeCount:users().length,beforeKeys:new Set(users().map(userKey).filter(Boolean)),baseline:new Set(answers()),baselineKeys:new Set(answers().map(answerKey).filter(Boolean)),baselineCount:answers().length,baselineText:answerText(answers().at(-1)),filled:false,clicked:false,confirmed:false,changed:Date.now(),last:''};
+ a=s.attempt={id,text:t,beforeCount:users().length,beforeKeys:new Set(users().map(userKey).filter(Boolean)),baseline:new Set(answers()),baselineKeys:new Set(answers().map(answerKey).filter(Boolean)),baselineCount:answers().length,baselineText:answerText(answers().at(-1)),filled:false,clicked:false,confirmed:false,changed:Date.now(),last:'',route:currentRoute()};
  if(r.claimed){a.filled=true;a.clicked=true;await report(s,'Frage bereits übernommen – bitte Chat prüfen; kein erneutes Einfügen');}
  }
+ if(!routeOK(a)){await report(s,'Chat gewechselt – bitte ursprünglichen Chat öffnen oder Warten abbrechen');return;}
  if(r.awaiting)a.confirmed=true;
  const fresh=users().find((e,i)=>(i>=a.beforeCount||(userKey(e)&&!a.beforeKeys.has(userKey(e))))&&matches(txt(e),t));
  const newUsers=users().filter((e,i)=>i>=a.beforeCount||(userKey(e)&&!a.beforeKeys.has(userKey(e))));
@@ -94,23 +106,25 @@ async function poll(s){
  }
  }
  }
- // The automatic path uses the same answer extraction as manual import.
- // A new response after our one-time claim can complete the turn even if the
- // site's user bubble or send acknowledgement is not recognized.
- const correlated=!!fresh&&later||(a.owned&&cleared&&newUsers.length<=1);
- if(isNew&&correlated&&(a.owned||a.confirmed)){
+ // The user-confirmed working manual import is also the automatic delivery path.
+ // Never require an empty composer after sending: ChatGPT may restore a draft.
+ // Require a new answer and evidence that this turn was actually initiated here.
+ const lastUser=users().at(-1);
+ const conflict=!!lastUser&&newUsers.includes(lastUser)&&!matches(txt(lastUser),t);
+ const correlated=!!fresh&&later||((a.localClick||a.confirmed)&&!conflict&&newUsers.length<=1);
+ if(isNew&&correlated&&(r.claimed||a.owned||a.confirmed)){
  const doneControl=n.closest?.('[data-testid^="conversation-turn-"],article[data-turn],section[data-turn]')?.querySelector?.('[data-testid="copy-turn-action-button"],[data-testid="good-response-turn-action-button"],button[aria-label="Copy response"],button[aria-label="Antwort kopieren"]');
  const finished=!!doneControl&&visible(doneControl);
- if(v!==a.last){a.last=v;a.changed=Date.now();}
+ const generating=busy();
+ if(v!==a.last||generating){a.last=v;a.changed=Date.now();}
  const stable=Date.now()-a.changed;
- if((finished&&stable>=900&&!busy())||(!busy()&&stable>=2200)){
- await report(s,'Antwort erkannt – übertrage an Auron');
- const out=await req(s,'reply',{reply:{id,text:v.slice(0,16000),final:true}});
- if(out?.ok){s.attempt=null;await report(s,'Antwort empfangen');}
- else await report(s,'Rückübertragung abgelehnt: '+(out?.error||out?.status||'keine Rückmeldung'));
+ if(!generating&&stable>=(finished?900:2200)){
+ await report(s,'Antwort erkannt – automatische Übernahme');
+ const out=await deliver(s,id,v);
+ if(!out.ok)await report(s,'Rückübertragung abgelehnt: '+out.error);
  }else await report(s,'Antwort erkannt – warte auf Abschluss');
  }else if(a.confirmed||a.clicked||a.owned){
- await report(s,'Warte auf Antwort | Fragen: '+users().length+' | Antworten: '+answers().length+' | neu: '+(isNew?'ja':'nein')+' | Zuordnung: '+(correlated?'ja':'nein'));
+ await report(s,'Automatik: Antworten '+answers().length+' | neu '+(isNew?'ja':'nein')+' | Zuordnung '+(correlated?'ja':'nein')+' | Sendeklick '+(a.localClick?'ja':'nein'));
  }
 
  }catch(e){try{await report(s,'Browserfehler: '+String(e.message).slice(0,180));}catch{}}finally{s.running=false;}
@@ -125,12 +139,7 @@ async function importAnswer(s,selected){
  if(busy())return {ok:false,error:'ChatGPT schreibt noch'};
  const v=(selected||answerText(lastAnswer())).trim();
  if(!v)return {ok:false,error:'Antworttext im Chat markieren und erneut klicken'};
- // Explicit user action; never resubmit the question.
- const confirm=await req(s,'confirm',{sent:true,reply:{id:r.id}});
- if(!confirm?.ok)return {ok:false,error:'Sendebestätigung abgelehnt: '+(confirm?.error||'unbekannt')};
- const out=await req(s,'reply',{reply:{id:r.id,text:v.slice(0,16000),final:true}});
- if(out?.ok){s.attempt=null;await report(s,'Antwort manuell übernommen');return {ok:true};}
- return {ok:false,error:'Rückübertragung abgelehnt: '+(out?.error||'unbekannt')};
+ return await deliver(s,r.id,v,true);
  }catch(e){return {ok:false,error:String(e.message)}}finally{s.running=false;}
 }
 chrome.runtime.onMessage.addListener((m,s,reply)=>{if(s.id!==chrome.runtime.id)return;if(m.type==='import'){importAnswer(state,String(m.selected||getSelection()?.toString()||'')).then(reply);return true;}if(m.type==='disconnect'){stop();reply({ok:true});}else if(m.type==='connect'){stop();const a={key:m.key,connection:m.connection,seen:new WeakSet(answers()),last:'',changed:0,stage:''};state=a;a.timer=setInterval(()=>poll(a),500);if(typeof MutationObserver!=='undefined'){a.observer=new MutationObserver(()=>{if(!a.running)poll(a);});a.observer.observe(document.body,{subtree:true,childList:true,characterData:true});}poll(a);reply({ok:true,field:!!field()});}});
