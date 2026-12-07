@@ -1,7 +1,7 @@
 using System;
 using System.Drawing;
 using System.Windows.Forms;
-using System.Speech.Recognition;
+using System.IO;
 using System.Speech.Synthesis;
 using System.Net;
 using System.Text;
@@ -13,7 +13,8 @@ class Auron : Form {
  readonly string key=Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
  readonly HttpListener server=new();
  readonly SpeechSynthesizer voice=new();
- SpeechRecognitionEngine mic;
+ WhisperMic mic;
+ volatile bool micMuted; volatile int pauseSeconds=5; readonly Label micStatus=new();
  readonly TextBox input=new(), history=new();
  readonly Label status=new();
  readonly CheckBox listen=new(), read=new();
@@ -26,14 +27,14 @@ class Auron : Form {
  Text="Auron Voice 0.2.3"; Size=new Size(1100,760); MinimumSize=new Size(850,600); StartPosition=FormStartPosition.CenterScreen;
  BackColor=Color.FromArgb(17,24,39); ForeColor=Color.White; Font=new Font("Segoe UI",11);
  var grid=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(24),ColumnCount=1,RowCount=6};
- Controls.Add(grid); foreach(int h in new[]{65,55,65,100,50})grid.RowStyles.Add(new RowStyle(SizeType.Absolute,h));grid.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+ Controls.Add(grid); foreach(int h in new[]{65,70,100,100,50})grid.RowStyles.Add(new RowStyle(SizeType.Absolute,h));grid.RowStyles.Add(new RowStyle(SizeType.Percent,100));
  var head=Bar();head.Controls.Add(new Label{Text="AURON / VOICE",Font=new Font("Segoe UI",26,FontStyle.Bold),ForeColor=Color.Turquoise,AutoSize=true});grid.Controls.Add(head);
  var conn=Bar();conn.Controls.Add(B("ChatGPT öffnen",()=>Process.Start(new ProcessStartInfo("https://chatgpt.com"){UseShellExecute=true})));conn.Controls.Add(B("Code kopieren",()=>Clipboard.SetText(key)));status.AutoSize=true;conn.Controls.Add(status);grid.Controls.Add(conn);
- var opts=Bar();listen.Text="Mikrofon + Auto-Senden";listen.AutoSize=true;listen.CheckedChanged+=(s,e)=>Mic();opts.Controls.Add(listen);pause.Minimum=2;pause.Maximum=30;pause.Value=5;pause.Width=55;opts.Controls.Add(pause);read.Text="Vorlesen";read.Checked=true;read.AutoSize=true;opts.Controls.Add(read);
+ var opts=Bar();listen.Text="KI-Mikrofon + Auto-Senden";listen.AutoSize=true;listen.CheckedChanged+=(s,e)=>Mic();opts.Controls.Add(listen);pause.Minimum=2;pause.Maximum=30;pause.Value=5;pause.Width=55;opts.Controls.Add(pause);read.Text="Vorlesen";read.Checked=true;read.AutoSize=true;opts.Controls.Add(read);
  var voices=new ComboBox{Width=190,DropDownStyle=ComboBoxStyle.DropDownList};foreach(var v in voice.GetInstalledVoices())if(v.Enabled)voices.Items.Add(v.VoiceInfo.Name);voices.SelectedIndexChanged+=(s,e)=>voice.SelectVoice(voices.Text);if(voices.Items.Count>0)voices.SelectedIndex=0;opts.Controls.Add(voices);
- var vol=new TrackBar{Minimum=0,Maximum=100,Value=80,Width=110,TickStyle=TickStyle.None};voice.Volume=80;vol.ValueChanged+=(s,e)=>voice.Volume=vol.Value;opts.Controls.Add(vol);grid.Controls.Add(opts);
+ var vol=new TrackBar{Minimum=0,Maximum=100,Value=80,Width=110,TickStyle=TickStyle.None};voice.Volume=80;vol.ValueChanged+=(s,e)=>voice.Volume=vol.Value;opts.Controls.Add(vol);micStatus.AutoSize=true;micStatus.Text="KI-Mikrofon aus";opts.Controls.Add(micStatus);grid.Controls.Add(opts);
  Style(input);grid.Controls.Add(input);var buttons=Bar();buttons.Controls.Add(B("Frage senden",Send));buttons.Controls.Add(B("Frage zurückholen",()=>{lock(gate){if(pending!=""){input.Text=pending;pending="";pendingId="";browserStage="";delivery="Frage zurückgeholt";heard=DateTime.MinValue;}}}));buttons.Controls.Add(B("Stimme testen",()=>voice.SpeakAsync("Hallo, hier ist Auron.")));buttons.Controls.Add(B("Stopp",()=>voice.SpeakAsyncCancelAll()));grid.Controls.Add(buttons);Style(history);history.ReadOnly=true;grid.Controls.Add(history);
- timer.Interval=250;timer.Tick+=(s,e)=>{bool connected;lock(gate)connected=(DateTime.UtcNow-seen).TotalSeconds<15;lock(gate)status.Text=connected?(browserStage==""?(delivery==""?"Chat verbunden":delivery):browserStage):"Warte auf Chat";if(connected&&listen.Checked&&heard!=DateTime.MinValue&&(DateTime.UtcNow-heard).TotalSeconds>=(double)pause.Value)Send();};timer.Start();
+ timer.Interval=250;timer.Tick+=(s,e)=>{pauseSeconds=(int)pause.Value;micMuted=voice.State==SynthesizerState.Speaking;bool connected;lock(gate)connected=(DateTime.UtcNow-seen).TotalSeconds<15;lock(gate)status.Text=connected?(browserStage==""?(delivery==""?"Chat verbunden":delivery):browserStage):"Warte auf Chat";if(connected&&listen.Checked&&heard!=DateTime.MinValue&&!micMuted)Send();};timer.Start();
  try{server.Prefixes.Add("http://127.0.0.1:47837/auron/");server.Start();_=Serve();}catch(Exception e){Log(e.Message);}
  FormClosed+=(s,e)=>{timer.Stop();server.Close();mic?.Dispose();voice.Dispose();};
  }
@@ -42,7 +43,14 @@ class Auron : Form {
  void Style(TextBox t){t.Multiline=true;t.Dock=DockStyle.Fill;t.BackColor=Color.FromArgb(30,41,59);t.ForeColor=Color.White;t.ScrollBars=ScrollBars.Vertical;}
  void Log(string t)=>history.AppendText(t+Environment.NewLine+Environment.NewLine);
  void Send(){var t=input.Text.Trim();if(t.Length==0)return;lock(gate){if((DateTime.UtcNow-seen).TotalSeconds>=15||pending!="")return;pending=t;pendingId=Guid.NewGuid().ToString();browserStage="";delivery="Frage wartet auf Browser";}input.Clear();heard=DateTime.MinValue;Log("Du: "+t);}
- void Mic(){try{if(!listen.Checked){mic?.RecognizeAsyncCancel();return;}if(mic==null){foreach(var r in SpeechRecognitionEngine.InstalledRecognizers())if(r.Culture.TwoLetterISOLanguageName=="de"){mic=new(r);break;}if(mic==null)throw new Exception("Deutsche Windows-Spracherkennung fehlt.");mic.LoadGrammar(new DictationGrammar());mic.SetInputToDefaultAudioDevice();mic.SpeechRecognized+=(s,e)=>BeginInvoke(new Action(()=>{if(listen.Checked&&voice.State!=SynthesizerState.Speaking&&e.Result.Confidence>=.30){input.AppendText(e.Result.Text+" ");heard=DateTime.UtcNow;}}));}mic.RecognizeAsync(RecognizeMode.Multiple);}catch(Exception e){Log(e.Message);listen.Checked=false;}}
+ void Ui(Action a){if(!IsDisposed&&IsHandleCreated)try{BeginInvoke(a);}catch(InvalidOperationException){}}
+ async void Mic(){
+ if(!listen.Checked){mic?.Dispose();mic=null;micStatus.Text="KI-Mikrofon aus";return;}
+ if(!File.Exists(WhisperMic.ModelPath)&&MessageBox.Show("Für lokale deutsche Spracherkennung wird einmalig das Whisper-Modell (ca. 466 MB) heruntergeladen. Die Audioverarbeitung erfolgt lokal. Jetzt laden?","Whisper-Modell",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes){listen.Checked=false;return;}
+ var instance=new WhisperMic(t=>Ui(()=>{if(!listen.Checked||micMuted)return;input.AppendText((input.TextLength>0?" ":"")+t);heard=DateTime.UtcNow;micStatus.Text="Sprache erkannt";}),s=>Ui(()=>{if(listen.Checked)micStatus.Text=s;}),()=>micMuted,()=>pauseSeconds);
+ mic=instance;
+ try{await instance.Start();}catch(Exception e){if(mic==instance){Log("KI-Mikrofon: "+e.Message);listen.Checked=false;}}
+ }
  async Task Serve(){while(server.IsListening){HttpListenerContext c;try{c=await server.GetContextAsync();}catch{return;}try{var r=c.Request;string output="{}";if(r.HttpMethod!="POST"||r.Headers["Authorization"]!="Bearer "+key){c.Response.StatusCode=401;}else{string id=r.Headers["X-Auron-Tab"]??"";string path=r.Url.AbsolutePath;lock(gate){if(path.EndsWith("/check")&&Guid.TryParse(id,out _)){tab=id;browserStage="";seen=DateTime.UtcNow;}else if(id!=tab||tab==""){c.Response.StatusCode=409;}else{seen=DateTime.UtcNow;if(path.EndsWith("/take")&&r.Headers["X-Auron-Ready"]=="1"){output=JsonSerializer.Serialize(new{text=pending,id=pendingId});}else if(path.EndsWith("/confirm")){using var confirm=JsonDocument.Parse(r.InputStream);if(r.Headers["X-Auron-Sent"]=="1"&&confirm.RootElement.GetProperty("id").GetString()==pendingId){pending="";pendingId="";browserStage="";delivery="Gesendet – warte auf Antwort";}else delivery="Senden nicht bestätigt – Frage bleibt erhalten";}else if(path.EndsWith("/status")){using var msg=JsonDocument.Parse(r.InputStream);browserStage=msg.RootElement.GetProperty("stage").GetString()??"";}else if(path.EndsWith("/disconnect")){tab="";seen=DateTime.MinValue;}else if(path.EndsWith("/reply")){using var doc=JsonDocument.Parse(r.InputStream);if(doc.RootElement.GetProperty("final").GetBoolean()){var t=doc.RootElement.GetProperty("text").GetString()??"";browserStage="";delivery="Antwort empfangen";BeginInvoke(new Action(()=>{Log("Auron: "+t);if(read.Checked)voice.SpeakAsync(t);}));}}}}}var b=Encoding.UTF8.GetBytes(output);c.Response.ContentType="application/json";await c.Response.OutputStream.WriteAsync(b);}catch{c.Response.StatusCode=400;}finally{c.Response.Close();}}}
  [STAThread] static void Main(){Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);Application.Run(new Auron());}
 }
