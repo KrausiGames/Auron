@@ -1,11 +1,11 @@
 (()=>{
-if(globalThis.auronV025)return;globalThis.auronV025=true;
+if(globalThis.auronV026)return;globalThis.auronV026=true;
 let state;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const visible=e=>!!e&&e.getClientRects().length>0;
 const field=()=>{const p=document.querySelector('#prompt-textarea');const a=[p,p?.querySelector('[contenteditable=true],textarea'),...document.querySelectorAll('main [contenteditable=true][role=textbox],main div.ProseMirror[contenteditable=true],main textarea,form [contenteditable=true]')];return a.find(e=>visible(e)&&(e.isContentEditable||e.tagName==='TEXTAREA'||e.tagName==='INPUT'));};
 const txt=e=>(e?.value??e?.innerText??e?.textContent??'').trim();
-const busy=()=>!!document.querySelector('[data-testid="stop-button"],[data-testid="composer-stop-button"],button[aria-label="Stop generating"],button[aria-label="Generierung stoppen"]');
+const busy=()=>[...document.querySelectorAll('[data-testid="stop-button"],[data-testid="composer-stop-button"],button[aria-label="Stop generating"],button[aria-label="Generierung stoppen"]')].some(visible);
 const turns=()=>[...document.querySelectorAll('[data-testid^="conversation-turn-"],article[data-turn],section[data-turn]')];
 const roleNodes=role=>{
  const direct=[...document.querySelectorAll('[data-message-author-role="'+role+'"]')];
@@ -13,8 +13,13 @@ const roleNodes=role=>{
  return turns().filter(e=>e.getAttribute('data-turn')===role||e.querySelector('[data-message-author-role="'+role+'"]')||(role==='assistant'&&e.querySelector('.markdown'))).map(e=>e.querySelector('[data-message-author-role="'+role+'"]')||e);
 };
 const users=()=>roleNodes('user');
-const answers=()=>roleNodes('assistant');
+const answers=()=>{
+ const explicit=roleNodes('assistant');if(explicit.length)return explicit;
+ // Fallback restricted to rendered assistant answer formatting in main.
+ return [...document.querySelectorAll('main .markdown,main [data-message-author-role="assistant"]')].filter(e=>!e.closest?.('#prompt-textarea,[contenteditable=true]')&&!e.parentElement?.closest?.('.markdown'));
+};
 const answerText=n=>txt(n?.querySelector('.markdown')||n?.querySelector('[data-message-author-role="assistant"]')||n);
+const lastAnswer=()=>answers().at(-1);
 const sendButton=f=>[...document.querySelectorAll('#composer-submit-button,[data-testid="send-button"],[data-testid="composer-submit-button"],button[aria-label="Send prompt"],button[aria-label="Nachricht senden"],button[aria-label="Send"],button[aria-label="Senden"]'),...((f?.closest('form'))?.querySelectorAll('button[type=submit]')??[])].find(b=>visible(b)&&!b.disabled&&b.getAttribute('aria-disabled')!=='true');
 const req=(s,type,extra={})=>chrome.runtime.sendMessage({type,key:s.key,connection:s.connection,...extra});
 async function report(s,stage){if(s.stage===stage)return;s.stage=stage;await req(s,'status',{reply:{stage}});}
@@ -56,7 +61,7 @@ async function poll(s){
  // A cleared composer plus a newly generated assistant turn is independent evidence
  // of submission, even when the website changes the user message markup.
  const fNow=field();
- const fallback=a.localClick&&!!fNow&&!txt(fNow)&&isNew&&v&&newUsers.length<=1;
+ const fallback=a.localClick&&isNew&&v&&newUsers.length<=1&&(!fNow||!txt(fNow));
  if(!a.confirmed&&(fresh||fallback)){
  const res=await req(s,'confirm',{sent:true,reply:{id}});
  if(res?.ok){a.confirmed=true;a.evidence=fresh?'user':'assistant';await report(s,'Gesendet – warte auf Antwort');}
@@ -86,17 +91,37 @@ async function poll(s){
  }
  }
  }
- if(!a.confirmed&&a.clicked&&Date.now()-a.changed>12000)await report(s,'Senden unbestätigt – Chat prüfen; keine Wiederholung');
- if(a.confirmed&&isNew&&(later||a.evidence==='assistant'||(a.localClick&&newUsers.length<=1&&!!fNow&&!txt(fNow)))){
+ if(!a.confirmed&&a.clicked&&Date.now()-a.changed>12000)await report(s,'Warte auf Antwort | Fragen: '+users().length+' | Antworten: '+answers().length+' | neue Antwort: '+(isNew?'ja':'nein')+' | keine Wiederholung');
+ if(a.confirmed&&!isNew)await report(s,'Gesendet | warte auf neue Antwort | erkannte Antworten: '+answers().length);
+ if(a.confirmed&&isNew&&busy())await report(s,'Antwort erkannt – ChatGPT schreibt noch');
+ if(a.confirmed&&isNew&&(later||a.evidence==='assistant'||(a.localClick&&newUsers.length<=1&&(!fNow||!txt(fNow))))){
  if(n!==a.lastNode||v!==a.last||busy()){a.lastNode=n;a.last=v;a.changed=Date.now();}
- else if(v&&Date.now()-a.changed>5000){
+ else if(v&&Date.now()-a.changed>3500){
  const out=await req(s,'reply',{reply:{id,text:v.slice(0,16000),final:true}});
- if(out?.ok){s.attempt=null;await report(s,'Antwort empfangen');}
+ if(out?.ok){s.attempt=null;await report(s,'Antwort empfangen');}else await report(s,'Rückübertragung abgelehnt: '+(out?.error||out?.status||'keine Rückmeldung'));
  }
  }
 
  }catch(e){try{await report(s,'Browserfehler: '+String(e.message).slice(0,180));}catch{}}finally{s.running=false;}
 }
-chrome.runtime.onMessage.addListener((m,s,reply)=>{if(s.id!==chrome.runtime.id)return;if(m.type==='disconnect'){stop();reply({ok:true});}else if(m.type==='connect'){stop();const a={key:m.key,connection:m.connection,seen:new WeakSet(answers()),last:'',changed:0,stage:''};state=a;a.timer=setInterval(()=>poll(a),1000);poll(a);reply({ok:true,field:!!field()});}});
+async function importAnswer(s,selected){
+ if(!s||state!==s)return {ok:false,error:'Chat zuerst verbinden'};
+ if(s.running)return {ok:false,error:'Übertragung läuft – bitte erneut klicken'};
+ s.running=true;
+ try{
+ const r=await req(s,'take',{ready:true});
+ if(!r?.ok||!r.id||!r.claimed)return {ok:false,error:'Keine übernommene Frage vorhanden'};
+ if(busy())return {ok:false,error:'ChatGPT schreibt noch'};
+ const v=(selected||answerText(lastAnswer())).trim();
+ if(!v)return {ok:false,error:'Antworttext im Chat markieren und erneut klicken'};
+ // Explicit user action; never resubmit the question.
+ const confirm=await req(s,'confirm',{sent:true,reply:{id:r.id}});
+ if(!confirm?.ok)return {ok:false,error:'Sendebestätigung abgelehnt: '+(confirm?.error||'unbekannt')};
+ const out=await req(s,'reply',{reply:{id:r.id,text:v.slice(0,16000),final:true}});
+ if(out?.ok){s.attempt=null;await report(s,'Antwort manuell übernommen');return {ok:true};}
+ return {ok:false,error:'Rückübertragung abgelehnt: '+(out?.error||'unbekannt')};
+ }catch(e){return {ok:false,error:String(e.message)}}finally{s.running=false;}
+}
+chrome.runtime.onMessage.addListener((m,s,reply)=>{if(s.id!==chrome.runtime.id)return;if(m.type==='import'){importAnswer(state,String(m.selected||getSelection()?.toString()||'')).then(reply);return true;}if(m.type==='disconnect'){stop();reply({ok:true});}else if(m.type==='connect'){stop();const a={key:m.key,connection:m.connection,seen:new WeakSet(answers()),last:'',changed:0,stage:''};state=a;a.timer=setInterval(()=>poll(a),1000);poll(a);reply({ok:true,field:!!field()});}});
 window.addEventListener('pagehide',stop);
 })();
