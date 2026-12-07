@@ -1,5 +1,5 @@
 (()=>{
-if(globalThis.auronV026)return;globalThis.auronV026=true;
+if(globalThis.auronV027)return;globalThis.auronV027=true;
 let state;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const visible=e=>!!e&&e.getClientRects().length>0;
@@ -18,12 +18,16 @@ const answers=()=>{
  // Fallback restricted to rendered assistant answer formatting in main.
  return [...document.querySelectorAll('main .markdown,main [data-message-author-role="assistant"]')].filter(e=>!e.closest?.('#prompt-textarea,[contenteditable=true]')&&!e.parentElement?.closest?.('.markdown'));
 };
-const answerText=n=>txt(n?.querySelector('.markdown')||n?.querySelector('[data-message-author-role="assistant"]')||n);
+const answerText=n=>{
+ if(!n)return '';
+ const parts=[...((n.querySelectorAll?.('.markdown'))??[])].filter(e=>!e.parentElement?.closest?.('.markdown'));
+ return parts.length?parts.map(txt).filter(Boolean).join('\n\n'):txt(n.querySelector?.('.markdown')||n.querySelector?.('[data-message-author-role="assistant"]')||n);
+};
 const lastAnswer=()=>answers().at(-1);
 const sendButton=f=>[...document.querySelectorAll('#composer-submit-button,[data-testid="send-button"],[data-testid="composer-submit-button"],button[aria-label="Send prompt"],button[aria-label="Nachricht senden"],button[aria-label="Send"],button[aria-label="Senden"]'),...((f?.closest('form'))?.querySelectorAll('button[type=submit]')??[])].find(b=>visible(b)&&!b.disabled&&b.getAttribute('aria-disabled')!=='true');
 const req=(s,type,extra={})=>chrome.runtime.sendMessage({type,key:s.key,connection:s.connection,...extra});
 async function report(s,stage){if(s.stage===stage)return;s.stage=stage;await req(s,'status',{reply:{stage}});}
-function stop(){if(state){const s=state;state=null;clearInterval(s.timer);req(s,'disconnect').catch(()=>{});}}
+function stop(){if(state){const s=state;state=null;clearInterval(s.timer);s.observer?.disconnect();req(s,'disconnect').catch(()=>{});}}
 function fill(f,t){
  f.focus();
  if(f.tagName==='TEXTAREA'||f.tagName==='INPUT'){
@@ -51,20 +55,18 @@ async function poll(s){
  a=s.attempt={id,text:t,beforeCount:users().length,beforeKeys:new Set(users().map(userKey).filter(Boolean)),baseline:new Set(answers()),baselineKeys:new Set(answers().map(answerKey).filter(Boolean)),baselineCount:answers().length,baselineText:answerText(answers().at(-1)),filled:false,clicked:false,confirmed:false,changed:Date.now(),last:''};
  if(r.claimed){a.filled=true;a.clicked=true;await report(s,'Frage bereits übernommen – bitte Chat prüfen; kein erneutes Einfügen');}
  }
- if(r.awaiting){a.confirmed=true;}
+ if(r.awaiting)a.confirmed=true;
  const fresh=users().find((e,i)=>(i>=a.beforeCount||(userKey(e)&&!a.beforeKeys.has(userKey(e))))&&matches(txt(e),t));
- const n=answers().at(-1);
- const v=answerText(n);
- const isNew=!!n&&(answers().length>a.baselineCount||(answerKey(n)?!a.baselineKeys.has(answerKey(n)):!a.baseline.has(n)&&v!==a.baselineText));
- const later=!!(fresh&&n&&fresh.compareDocumentPosition(n)&Node.DOCUMENT_POSITION_FOLLOWING);
  const newUsers=users().filter((e,i)=>i>=a.beforeCount||(userKey(e)&&!a.beforeKeys.has(userKey(e))));
- // A cleared composer plus a newly generated assistant turn is independent evidence
- // of submission, even when the website changes the user message markup.
+ const n=lastAnswer(),v=answerText(n),k=n?answerKey(n):null;
  const fNow=field();
- const fallback=a.localClick&&isNew&&v&&newUsers.length<=1&&(!fNow||!txt(fNow));
- if(!a.confirmed&&(fresh||fallback)){
+ const cleared=!fNow||!txt(fNow);
+ const later=!!(fresh&&n&&(fresh.compareDocumentPosition(n)&Node.DOCUMENT_POSITION_FOLLOWING));
+ const isNew=!!n&&!!v&&(later||answers().length>a.baselineCount||(k&&!a.baselineKeys.has(k))||v!==a.baselineText);
+ const submitted=!!fresh||(a.owned&&cleared&&(busy()||isNew)&&newUsers.length<=1);
+ if(!a.confirmed&&submitted){
  const res=await req(s,'confirm',{sent:true,reply:{id}});
- if(res?.ok){a.confirmed=true;a.evidence=fresh?'user':'assistant';await report(s,'Gesendet – warte auf Antwort');}
+ if(res?.ok){a.confirmed=true;await report(s,'Gesendet – warte auf Antwort');}
  }
  if(!a.confirmed&&!a.clicked){
  let f=field();
@@ -78,6 +80,7 @@ async function poll(s){
  a.filled=true;
  if(!claim?.ok||!claim.granted){a.clicked=true;await report(s,'Übernahme nicht bestätigt – kein erneutes Einfügen');return;}
  if(state!==s)return;
+ a.owned=true;
  if(!txt(f))fill(f,t);
  await sleep(350);
  }
@@ -91,15 +94,23 @@ async function poll(s){
  }
  }
  }
- if(!a.confirmed&&a.clicked&&Date.now()-a.changed>12000)await report(s,'Warte auf Antwort | Fragen: '+users().length+' | Antworten: '+answers().length+' | neue Antwort: '+(isNew?'ja':'nein')+' | keine Wiederholung');
- if(a.confirmed&&!isNew)await report(s,'Gesendet | warte auf neue Antwort | erkannte Antworten: '+answers().length);
- if(a.confirmed&&isNew&&busy())await report(s,'Antwort erkannt – ChatGPT schreibt noch');
- if(a.confirmed&&isNew&&(later||a.evidence==='assistant'||(a.localClick&&newUsers.length<=1&&(!fNow||!txt(fNow))))){
- if(n!==a.lastNode||v!==a.last||busy()){a.lastNode=n;a.last=v;a.changed=Date.now();}
- else if(v&&Date.now()-a.changed>3500){
+ // The automatic path uses the same answer extraction as manual import.
+ // A new response after our one-time claim can complete the turn even if the
+ // site's user bubble or send acknowledgement is not recognized.
+ const correlated=!!fresh&&later||(a.owned&&cleared&&newUsers.length<=1);
+ if(isNew&&correlated&&(a.owned||a.confirmed)){
+ const doneControl=n.closest?.('[data-testid^="conversation-turn-"],article[data-turn],section[data-turn]')?.querySelector?.('[data-testid="copy-turn-action-button"],[data-testid="good-response-turn-action-button"],button[aria-label="Copy response"],button[aria-label="Antwort kopieren"]');
+ const finished=!!doneControl&&visible(doneControl);
+ if(v!==a.last){a.last=v;a.changed=Date.now();}
+ const stable=Date.now()-a.changed;
+ if((finished&&stable>=900&&!busy())||(!busy()&&stable>=2200)){
+ await report(s,'Antwort erkannt – übertrage an Auron');
  const out=await req(s,'reply',{reply:{id,text:v.slice(0,16000),final:true}});
- if(out?.ok){s.attempt=null;await report(s,'Antwort empfangen');}else await report(s,'Rückübertragung abgelehnt: '+(out?.error||out?.status||'keine Rückmeldung'));
- }
+ if(out?.ok){s.attempt=null;await report(s,'Antwort empfangen');}
+ else await report(s,'Rückübertragung abgelehnt: '+(out?.error||out?.status||'keine Rückmeldung'));
+ }else await report(s,'Antwort erkannt – warte auf Abschluss');
+ }else if(a.confirmed||a.clicked||a.owned){
+ await report(s,'Warte auf Antwort | Fragen: '+users().length+' | Antworten: '+answers().length+' | neu: '+(isNew?'ja':'nein')+' | Zuordnung: '+(correlated?'ja':'nein'));
  }
 
  }catch(e){try{await report(s,'Browserfehler: '+String(e.message).slice(0,180));}catch{}}finally{s.running=false;}
@@ -122,6 +133,6 @@ async function importAnswer(s,selected){
  return {ok:false,error:'Rückübertragung abgelehnt: '+(out?.error||'unbekannt')};
  }catch(e){return {ok:false,error:String(e.message)}}finally{s.running=false;}
 }
-chrome.runtime.onMessage.addListener((m,s,reply)=>{if(s.id!==chrome.runtime.id)return;if(m.type==='import'){importAnswer(state,String(m.selected||getSelection()?.toString()||'')).then(reply);return true;}if(m.type==='disconnect'){stop();reply({ok:true});}else if(m.type==='connect'){stop();const a={key:m.key,connection:m.connection,seen:new WeakSet(answers()),last:'',changed:0,stage:''};state=a;a.timer=setInterval(()=>poll(a),1000);poll(a);reply({ok:true,field:!!field()});}});
+chrome.runtime.onMessage.addListener((m,s,reply)=>{if(s.id!==chrome.runtime.id)return;if(m.type==='import'){importAnswer(state,String(m.selected||getSelection()?.toString()||'')).then(reply);return true;}if(m.type==='disconnect'){stop();reply({ok:true});}else if(m.type==='connect'){stop();const a={key:m.key,connection:m.connection,seen:new WeakSet(answers()),last:'',changed:0,stage:''};state=a;a.timer=setInterval(()=>poll(a),500);if(typeof MutationObserver!=='undefined'){a.observer=new MutationObserver(()=>{if(!a.running)poll(a);});a.observer.observe(document.body,{subtree:true,childList:true,characterData:true});}poll(a);reply({ok:true,field:!!field()});}});
 window.addEventListener('pagehide',stop);
 })();
