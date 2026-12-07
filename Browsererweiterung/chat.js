@@ -31,6 +31,7 @@ const roots=()=>{
  return list;
 };
 let scanRoots=null;
+let lastDiagnostic=null;
 const query=q=>[...new Set((scanRoots||roots()).flatMap(r=>[...r.querySelectorAll(q)]))];
 const unique=nodes=>[...new Set(nodes)].filter(e=>e&&!e.closest?.('#prompt-textarea,[contenteditable=true],nav,aside,header,footer'));
 const turns=()=>query('[data-testid^="conversation-turn-"],[data-turn],article,[role="article"]');
@@ -44,6 +45,7 @@ const controlSelector='button,[role="button"]';
 const controlName=e=>[e.getAttribute?.('aria-label'),e.getAttribute?.('title'),e.getAttribute?.('data-testid'),e.getAttribute?.('data-state')].filter(Boolean).join(' ');
 const answerAction=e=>{
  const s=controlName(e);
+ if(/^(copy|kopieren)$/i.test(e.getAttribute?.('aria-label')||'')&&e.closest?.('article,[role="article"],[data-turn],[data-testid^="conversation-turn-"]'))return true;
  return /copy-turn|copy-response|read-aloud|read.response|good-response|bad-response|regenerate-response|antwort kopieren|antwort vorlesen|gute antwort|schlechte antwort|copy response|read aloud|good response|bad response/i.test(s);
 };
 const contentSelector='.markdown,.prose,[data-message-content],[data-testid="message-content"],[data-testid="assistant-message-content"]';
@@ -74,8 +76,21 @@ function answers(){
  if(semantic.length)return semantic;
  const actions=unique(query(controlSelector).filter(answerAction).map(actionContent));
  if(actions.length)return actions.filter(e=>!actions.some(other=>other!==e&&other.contains?.(e)));
- // Rich text may be rendered outside <main>; limit to message-like containers.
- return unique(query(contentSelector).filter(e=>!e.parentElement?.closest?.(contentSelector))).filter(e=>cleanText(e));
+ // Accessible speaker headings can survive a full redesign of the message markup.
+ const headings=unique(query('h1,h2,h3,h4,h5,h6,[role="heading"]')).filter(e=>/^(chatgpt|assistant|chatgpt (said|sagt|hat gesagt|antwortet))\s*[:：]?$/i.test(txt(e)));
+ const labeled=unique(headings.map(h=>{
+ let e=h.parentElement;
+ for(let i=0;e&&i<6;i++,e=e.parentElement){
+ if(/^(MAIN|BODY|HTML|NAV|ASIDE|FORM)$/.test(e.tagName)||e.querySelector?.('#prompt-textarea,[contenteditable=true]'))break;
+ const part=e.querySelector?.(contentSelector);
+ if(part&&cleanText(part))return part;
+ if(e.querySelector?.('p,pre,blockquote,ul,ol')&&cleanText(e)!==txt(h))return e;
+ }
+ return null;
+ }));
+ if(labeled.length)return labeled;
+ // Rich text fallback only inside a conversation region, not arbitrary page copy.
+ return unique(query(contentSelector).filter(e=>e.closest?.('main,[role="main"],[data-testid*="conversation"],[data-testid*="thread"],article,[role="article"]')&&!e.parentElement?.closest?.(contentSelector))).filter(e=>cleanText(e));
 }
 const answerText=n=>{
  if(!n)return '';
@@ -83,7 +98,7 @@ const answerText=n=>{
  return parts.length?parts.map(e=>txt(e)||cleanText(e)).filter(Boolean).join('\n\n'):n.matches?.(contentSelector)?txt(n):cleanText(n);
 };
 const lastAnswer=()=>answers().at(-1);
-const diagnostic=()=>({roots:roots().length,turns:turns().length,rich:query(contentSelector).length,actions:query(controlSelector).filter(answerAction).length,answers:answers().length});
+const diagnostic=()=>({roots:(scanRoots||roots()).length,turns:turns().length,rich:query(contentSelector).length,actions:query(controlSelector).filter(answerAction).length,answers:answers().length,visibility:document.visibilityState||'unknown'});
 const sendButton=f=>[...document.querySelectorAll('#composer-submit-button,[data-testid="send-button"],[data-testid="composer-submit-button"],button[aria-label="Send prompt"],button[aria-label="Nachricht senden"],button[aria-label="Send"],button[aria-label="Senden"]'),...((f?.closest('form'))?.querySelectorAll('button[type=submit]')??[])].find(b=>visible(b)&&!b.disabled&&b.getAttribute('aria-disabled')!=='true');
 const req=(s,type,extra={})=>chrome.runtime.sendMessage({type,key:s.key,connection:s.connection,...extra});
 const currentRoute=()=>typeof location==='undefined'?'':location.pathname;
@@ -204,6 +219,6 @@ async function importAnswer(s,selected){
  return await deliver(s,r.id,v,true);
  }catch(e){return {ok:false,error:String(e.message)}}finally{s.running=false;scanRoots=null;}
 }
-chrome.runtime.onMessage.addListener((m,s,reply)=>{if(s.id!==chrome.runtime.id)return;if(m.type==='diagnose'){reply({ok:true,...diagnostic()});return;}if(m.type==='import'){importAnswer(state,String(m.selected||getSelection()?.toString()||'')).then(reply);return true;}if(m.type==='disconnect'){stop();reply({ok:true});}else if(m.type==='connect'){stop();const a={key:m.key,connection:m.connection,seen:new WeakSet(answers()),last:'',changed:0,stage:''};state=a;a.timer=setInterval(()=>poll(a),500);if(typeof MutationObserver!=='undefined'){a.observer=new MutationObserver(()=>{if(!a.running)poll(a);});a.observer.observe(document.body,{subtree:true,childList:true,characterData:true});}poll(a);reply({ok:true,field:!!field()});}});
+chrome.runtime.onMessage.addListener((m,s,reply)=>{if(s.id!==chrome.runtime.id)return;if(m.type==='diagnose'){reply({ok:true,live:diagnostic(),automatic:lastDiagnostic});return;}if(m.type==='import'){importAnswer(state,String(m.selected||getSelection()?.toString()||'')).then(reply);return true;}if(m.type==='disconnect'){stop();reply({ok:true});}else if(m.type==='connect'){stop();const a={key:m.key,connection:m.connection,seen:new WeakSet(answers()),last:'',changed:0,stage:''};state=a;a.timer=setInterval(()=>poll(a),500);if(typeof MutationObserver!=='undefined'){a.observer=new MutationObserver(()=>{if(!a.running)poll(a);});a.observer.observe(document.body,{subtree:true,childList:true,characterData:true});}poll(a);reply({ok:true,field:!!field()});}});
 window.addEventListener('pagehide',stop);
 })();
