@@ -6,18 +6,8 @@ const visible=e=>!!e&&e.getClientRects().length>0;
 const field=()=>{const p=document.querySelector('#prompt-textarea');const a=[p,p?.querySelector('[contenteditable=true],textarea'),...document.querySelectorAll('main [contenteditable=true][role=textbox],main div.ProseMirror[contenteditable=true],main textarea,form [contenteditable=true]')];return a.find(e=>visible(e)&&(e.isContentEditable||e.tagName==='TEXTAREA'||e.tagName==='INPUT'));};
 const txt=e=>(e?.value??e?.innerText??e?.textContent??'').trim();
 const busy=()=>[...document.querySelectorAll('[data-testid="stop-button"],[data-testid="composer-stop-button"],button[aria-label="Stop generating"],button[aria-label="Generierung stoppen"]')].some(visible);
-// Read the rendered conversation, including open shadow roots. Do not read
-// hidden conversation state, clipboard, cookies or network traffic.
-const roots=()=>{
- const result=[document];
- for(let i=0;i<result.length;i++)for(const e of result[i].querySelectorAll('*'))if(e.shadowRoot)result.push(e.shadowRoot);
- return result;
-};
-const all=q=>roots().flatMap(r=>[...r.querySelectorAll(q)]);
 const TURN='[data-testid^="conversation-turn-"],[data-turn],article,[role="article"]';
 const COPY='[data-testid="copy-turn-action-button"],[data-testid="copy-response-button"],[data-testid="good-response-turn-action-button"],[data-testid="bad-response-turn-action-button"],button[aria-label="Copy response"],button[aria-label="Antwort kopieren"],button[aria-label="Good response"],button[aria-label="Gute Antwort"],button[aria-label="Read aloud"],button[aria-label="Vorlesen"]';
-const BODY='.markdown,.prose,[data-message-content],[data-testid="assistant-message"],[data-testid="message-content"],[class*="markdown"]';
-const unique=nodes=>[...new Set(nodes)].filter(e=>!nodes.some(other=>other!==e&&other.contains?.(e)));
 // Read visible conversation markup, including open shadow roots and same-origin frames.
 const roots=()=>{
  const list=[document],seen=new Set(list);
@@ -41,7 +31,7 @@ const roleNodes=role=>{
  return unique(turns().filter(e=>e.getAttribute?.('data-turn')===role||e.getAttribute?.('data-role')===role||e.querySelector?.('[data-message-author-role="'+role+'"]')).map(e=>e.querySelector?.('[data-message-author-role="'+role+'"]')||e));
 };
 const users=()=>roleNodes('user');
-const controlSelector='button,[role="button"]';
+const controlSelector='button,[role="button"],[data-testid],[aria-label],[title]';
 const controlName=e=>[e.getAttribute?.('aria-label'),e.getAttribute?.('title'),e.getAttribute?.('data-testid'),e.getAttribute?.('data-state')].filter(Boolean).join(' ');
 const answerAction=e=>{
  const s=controlName(e);
@@ -132,8 +122,8 @@ async function deliver(s,id,v,manual=false){
 }
 async function poll(s){
  if(state!==s||s.running)return;s.running=true;
- scanRoots=roots();
  try{
+ scanRoots=roots();
  const r=await req(s,'take',{ready:true});if(!r?.ok){s.stage='';return;}
  const t=r.text||'',id=r.id||'';
  if(!id){s.attempt=null;if(!busy())await report(s,field()?'Chat bereit':'Eingabefeld nicht gefunden');return;}
@@ -147,6 +137,7 @@ async function poll(s){
  const fresh=users().find((e,i)=>(i>=a.beforeCount||(userKey(e)&&!a.beforeKeys.has(userKey(e))))&&matches(txt(e),t));
  const newUsers=users().filter((e,i)=>i>=a.beforeCount||(userKey(e)&&!a.beforeKeys.has(userKey(e))));
  const n=lastAnswer(),v=answerText(n),k=n?answerKey(n):null;
+ lastDiagnostic=diagnostic();
  const fNow=field();
  const cleared=!fNow||!txt(fNow);
  const later=!!(fresh&&n&&(fresh.compareDocumentPosition(n)&Node.DOCUMENT_POSITION_FOLLOWING));
@@ -200,7 +191,7 @@ async function poll(s){
  if(!out.ok)await report(s,'Rückübertragung abgelehnt: '+out.error);
  }else await report(s,'Antwort erkannt – warte auf Abschluss');
  }else if(a.confirmed||a.clicked||a.owned){
- await report(s,'Automatik: Antworten '+answers().length+' | neu '+(isNew?'ja':'nein')+' | Zuordnung '+(correlated?'ja':'nein')+' | Sendeklick '+(a.localClick?'ja':'nein')+' | Antwortaktionen '+all(COPY).length+' | Textblöcke '+all(BODY).length);
+ await report(s,'Automatik: Antworten '+answers().length+' | neu '+(isNew?'ja':'nein')+' | Zuordnung '+(correlated?'ja':'nein')+' | Sendeklick '+(a.localClick?'ja':'nein')+' | Antwortaktionen '+lastDiagnostic.actions+' | Textblöcke '+lastDiagnostic.rich+' | Bereiche '+lastDiagnostic.roots);
  }
 
  }catch(e){try{await report(s,'Browserfehler: '+String(e.message).slice(0,180));}catch{}}finally{s.running=false;scanRoots=null;}
