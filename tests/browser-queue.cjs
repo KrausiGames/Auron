@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
 const source=fs.readFileSync('Browsererweiterung/chat.js','utf8');
-(async()=>{
+async function run(mode){
 let listener,tick,insertions=0,clicks=0,claimed=false,text='',user=[],answers=[],clock=0,replyCount=0,awaiting=false;
 const f={querySelector:()=>null,isContentEditable:true,tagName:'DIV',get innerText(){return text},focus(){},getClientRects(){return [1]},closest(){return null}};
 const b={getClientRects:()=>[1],getAttribute:()=>null,disabled:false,click(){clicks++}};
@@ -13,9 +13,10 @@ for(let i=0;i<8;i++){clock+=1000;await tick();}
 assert.equal(insertions,1);assert.equal(clicks,1);assert.equal(replyCount,0);
 text='';for(let i=0;i<8;i++){clock+=1000;await tick();}
 assert.equal(insertions,1);assert.equal(clicks,1);
-user.push({innerText:'Testfrage',dataset:{messageId:'u1'},closest:()=>null,compareDocumentPosition:()=>4});
+if(mode!=='missing-user')user.push({innerText:mode==='changed-text'?'Du hast gesagt: Testfrage …':'Testfrage',dataset:{messageId:'u1'},closest:()=>null,compareDocumentPosition:()=>4});
 const response={innerText:'Antwort',querySelector:()=>null};answers.push(response);
 for(let i=0;i<8;i++){clock+=1000;await tick();}
 assert.equal(replyCount,1);assert.equal(insertions,1);assert.equal(clicks,1);
-console.log('PASS: no duplicate insertion or click, matching answer forwarded once');
-})().catch(e=>{console.error(e);process.exitCode=1});
+console.log('PASS: '+mode+' – no duplicate insertion or click, answer forwarded once');
+}
+(async()=>{for(const mode of ['normal','changed-text','missing-user'])await run(mode);})().catch(e=>{console.error(e);process.exitCode=1});
