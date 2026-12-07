@@ -62,19 +62,32 @@ sealed class NeuralVoice : IDisposable {
   var s=session;Interlocked.Increment(ref s.Count);
   if(!s.Text.Writer.TryWrite(new Job(text,rate)))Interlocked.Decrement(ref s.Count);
  }
- static string PrepareConfig(){
-  // Older Windows Piper builds can misinterpret raw UTF-8 phoneme keys.
-  // ASCII JSON escapes preserve the exact Unicode scalar values.
-  var original=ModelPath+".json";
-  using var doc=JsonDocument.Parse(File.ReadAllBytes(original));
-  var map=doc.RootElement.GetProperty("phoneme_id_map");
-  foreach(var entry in map.EnumerateObject()){
-   int count=0;foreach(var rune in entry.Name.EnumerateRunes())count++;
-   if(count!=1)throw new IOException("Ungültiger Phonemschlüssel im Piper-Modell.");
+ static async Task<string> PrepareConfig(CancellationToken ct){
+  var path=Path.Combine(Root,"voice-ascii-v3.json");
+  if(File.Exists(path))return path;
+  using var http=new HttpClient{Timeout=TimeSpan.FromSeconds(30)};
+  var bytes=await http.GetByteArrayAsync(Base+Model+".json",ct);
+  using var doc=JsonDocument.Parse(bytes);
+  using var buffer=new MemoryStream();
+  using(var writer=new Utf8JsonWriter(buffer)){
+   writer.WriteStartObject();
+   foreach(var prop in doc.RootElement.EnumerateObject()){
+    writer.WritePropertyName(prop.Name);
+    if(prop.Name=="phoneme_id_map"){
+     writer.WriteStartObject();
+     foreach(var entry in prop.Value.EnumerateObject()){
+      int count=0;foreach(var rune in entry.Name.EnumerateRunes())count++;
+      if(count!=1)continue; // Legacy Piper accepts only single-codepoint keys.
+      writer.WritePropertyName(entry.Name);entry.Value.WriteTo(writer);
+     }
+     writer.WriteEndObject();
+    }else prop.Value.WriteTo(writer);
+   }
+   writer.WriteEndObject();
   }
-  var path=Path.Combine(Root,"voice-ascii.json");
-  var json=JsonSerializer.Serialize(doc.RootElement);
-  File.WriteAllText(path,json,new UTF8Encoding(false));
+  var temp=path+"-"+Guid.NewGuid().ToString("N");
+  try{await File.WriteAllBytesAsync(temp,buffer.ToArray(),ct);File.Move(temp,path,true);}
+  finally{if(File.Exists(temp))File.Delete(temp);}
   return path;
  }
  async Task Produce(Session s){
@@ -83,7 +96,7 @@ sealed class NeuralVoice : IDisposable {
    string wav=Path.Combine(Path.GetTempPath(),"auron-"+Guid.NewGuid().ToString("N")+".wav");
    try{
     var psi=new ProcessStartInfo(Exe){WorkingDirectory=Path.GetDirectoryName(Exe)!,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardError=true,StandardInputEncoding=new UTF8Encoding(false),StandardErrorEncoding=new UTF8Encoding(false)};
-    foreach(var arg in new[]{"--model",ModelPath,"--config",PrepareConfig(),"--output_file",wav,"--length_scale",Math.Pow(1.09,-job.Rate).ToString("F3",CultureInfo.InvariantCulture),"--sentence_silence","0.12"})psi.ArgumentList.Add(arg);
+    foreach(var arg in new[]{"--model",ModelPath,"--config",await PrepareConfig(ct),"--output_file",wav,"--length_scale",Math.Pow(1.09,-job.Rate).ToString("F3",CultureInfo.InvariantCulture),"--sentence_silence","0.12"})psi.ArgumentList.Add(arg);
     using var p=Process.Start(psi)??throw new IOException("Piper startet nicht.");
     using var registration=ct.Register(()=>{try{if(!p.HasExited)p.Kill(true);}catch{}});
     var stderr=p.StandardError.ReadToEndAsync();
