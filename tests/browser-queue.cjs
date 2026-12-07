@@ -4,8 +4,7 @@ async function run(mode){
 let listener,tick,insertions=0,clicks=0,claimed=false,text='',user=[],answers=[],actionButtons=[],shadowNodes=[],clock=0,replyCount=0,awaiting=false;
 const f={querySelector:()=>null,isContentEditable:true,tagName:'DIV',get innerText(){return text},focus(){},getClientRects(){return [1]},closest(){return null}};
 const b={getClientRects:()=>[1],getAttribute:()=>null,disabled:false,click(){clicks++}};
-let actionButtons=[],shadowHost=[];
-const document={querySelector(q){return q==='#prompt-textarea'?f:null},querySelectorAll(q){if(q==='*')return shadowNodes;if(q.includes('copy-turn-action-button'))return actionButtons;if(q.includes('data-message-author-role="user"'))return user;if(q.includes('data-message-author-role="assistant"'))return mode==='action-only'||mode==='shadow-root'?[]:answers;if(q.includes('composer-submit-button'))return [b];return []},createRange(){return {selectNodeContents(){}}},execCommand(){insertions++;text='Testfrage';return true}};
+const document={querySelector(q){return q==='#prompt-textarea'?f:null},querySelectorAll(q){if(q==='*')return shadowNodes;if(q.includes('copy-turn-action-button')||q.startsWith('button,[role='))return actionButtons;if(q.includes('data-message-author-role="user"'))return user;if(q.includes('data-message-author-role="assistant"'))return mode==='action-only'||mode==='shadow-root'?[]:answers;if(q.includes('composer-submit-button'))return [b];return []},createRange(){return {selectNodeContents(){}}},execCommand(){insertions++;text='Testfrage';return true}};
 const ctx={document,getSelection:()=>({removeAllRanges(){},addRange(){}}),setInterval(fn){tick=fn;return 1},clearInterval(){},setTimeout(fn){fn()},window:{addEventListener(){}},Date:{now:()=>clock},Node:{DOCUMENT_POSITION_FOLLOWING:4},chrome:{runtime:{id:'test',onMessage:{addListener(fn){listener=fn}},async sendMessage(m){if(m.type==='take')return {ok:true,id:replyCount?'':'id1',text:replyCount?'':'Testfrage',claimed,awaiting};if(m.type==='claim'){let granted=!claimed;claimed=true;return {ok:true,granted}}if(m.type==='confirm'){if(mode==='confirm-failed')return {ok:false,error:'simulated lost acknowledgement'};awaiting=true;}if(m.type==='reply'){assert.equal(m.reply.id,'id1');assert.equal(m.reply.text,'Antwort');assert.equal(claimed,true);replyCount++;}return {ok:true}}}}};
 vm.runInNewContext(source,ctx);
 listener({type:'connect',key:'k',connection:'c'},{id:'test'},()=>{});
@@ -16,9 +15,9 @@ text=mode==='restored-draft'?'Entwurf bleibt stehen':'';for(let i=0;i<8;i++){clo
 assert.equal(insertions,1);assert.equal(clicks,1);
 if(!['missing-user','confirm-failed','recreated-node','restored-draft'].includes(mode))user.push({innerText:mode==='changed-text'?'Du hast gesagt: Testfrage …':'Testfrage',dataset:{messageId:'u1'},closest:()=>null,compareDocumentPosition:()=>4});
 const response={innerText:'Antwort',querySelector:()=>null};if(mode==='action-only'){
- const body={innerText:'Antwort',closest:()=>null};
+ const body={innerText:'Antwort',closest:()=>null,querySelector:()=>null,matches:()=>true};
  const turn={tagName:'ARTICLE',getAttribute:()=>null,querySelector(q){return q.includes('markdown')?body:null},querySelectorAll(q){return q.includes('markdown')?[body]:[]},closest:()=>null};
- actionButtons.push({closest:()=>turn,getClientRects:()=>[1]});
+ actionButtons.push({parentElement:turn,tagName:'BUTTON',getAttribute:k=>k==='data-testid'?'copy-turn-action-button':null,closest:()=>turn,getClientRects:()=>[1]});
 }else if(mode==='shadow-root'){
  shadowNodes.push({shadowRoot:{querySelectorAll(q){return q.includes('data-message-author-role="assistant"')?[response]:[]}}});
 }else answers.push(response);
