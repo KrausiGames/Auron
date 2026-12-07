@@ -71,7 +71,7 @@ async function poll(s){
  if(a.confirmed){
  const n=answers().at(-1);
  // Only a new assistant turn after this request; never replay chat history.
- if(n&&!a.baseline.has(n)&&(!fresh||!!(fresh.compareDocumentPosition(n)&Node.DOCUMENT_POSITION_FOLLOWING))){
+ if(n&&!a.baseline.has(n)&&fresh&&!!(fresh.compareDocumentPosition(n)&Node.DOCUMENT_POSITION_FOLLOWING)){
  const v=txt(n.querySelector('.markdown')||n);
  if(n!==a.lastNode||v!==a.last||busy()){a.lastNode=n;a.last=v;a.changed=Date.now();}
  else if(v&&Date.now()-a.changed>5000){
