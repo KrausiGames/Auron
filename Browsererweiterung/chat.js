@@ -42,7 +42,7 @@ function fill(f,t){
 }
 const normalize=t=>t.normalize('NFKC').replace(/[\u200B-\u200F\uFEFF]/g,'').replace(/\s+/g,' ').trim();
 const comparable=t=>normalize(t).toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
-const matches=(actual,expected)=>{const a=comparable(actual),b=comparable(expected);return !!b&&(a===b||a==='du '+b||a==='you said '+b||a==='du hast gesagt '+b||a==='you '+b);};
+const matches=(actual,expected)=>{const a=comparable(actual),b=comparable(expected);return !!b&&(a===b||a==='du '+b||a==='you said '+b||a==='du hast gesagt '+b||a==='you '+b||(' '+a+' ').includes(' '+b+' '));};
 const same=(a,b)=>normalize(a)===normalize(b);
 const userKey=e=>e.dataset?.messageId||e.closest?.('[data-message-id]')?.dataset?.messageId||null;
 const answerKey=e=>userKey(e)||e.closest?.('[data-testid^="conversation-turn-"]')?.getAttribute('data-testid')||null;
@@ -110,7 +110,7 @@ async function poll(s){
  // Never require an empty composer after sending: ChatGPT may restore a draft.
  // Require a new answer and evidence that this turn was actually initiated here.
  const lastUser=users().at(-1);
- const conflict=!!lastUser&&newUsers.includes(lastUser)&&!matches(txt(lastUser),t);
+ const conflict=!!lastUser&&newUsers.includes(lastUser)&&!matches(txt(lastUser),t)&&!(a.localClick&&newUsers.length===1&&n&&(lastUser.compareDocumentPosition(n)&Node.DOCUMENT_POSITION_FOLLOWING));
  const correlated=!!fresh&&later||((a.localClick||a.confirmed)&&!conflict&&newUsers.length<=1);
  if(isNew&&correlated&&(r.claimed||a.owned||a.confirmed)){
  const doneControl=n.closest?.('[data-testid^="conversation-turn-"],article[data-turn],section[data-turn]')?.querySelector?.('[data-testid="copy-turn-action-button"],[data-testid="good-response-turn-action-button"],button[aria-label="Copy response"],button[aria-label="Antwort kopieren"]');
