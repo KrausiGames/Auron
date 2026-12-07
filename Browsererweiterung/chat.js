@@ -1,5 +1,5 @@
 (()=>{
-if(globalThis.auronV030)return;globalThis.auronV030=true;
+if(globalThis.auronV031)return;globalThis.auronV031=true;
 let state;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const visible=e=>!!e&&e.getClientRects().length>0;
@@ -161,7 +161,7 @@ async function poll(s){
  if(state!==s)return;
  a.owned=true;
  if(!txt(f))fill(f,t);
- await sleep(350);
+ await sleep(250);
  }
  f=field();
  if(!f||!same(txt(f),t))await report(s,'Einfügen nicht bestätigt – bitte Frage zurückholen; kein Wiederholen');
@@ -183,9 +183,9 @@ async function poll(s){
  const doneControl=n.querySelector?.(COPY)||n.closest?.(TURN)?.querySelector?.(COPY);
  const finished=!!doneControl&&visible(doneControl);
  const generating=busy();
- const boundaries=[...v.matchAll(/[.!?](?=\s)/g)];
+ const boundaries=[...v.matchAll(/[.!?](?=\s|$)/g)].filter(m=>m.index+1-(a.streamLength||0)>=24);
  const end=boundaries.length?boundaries.at(-1).index+1:0;
- if(end>(a.streamLength||0)&&v.startsWith(a.streamPrefix||'')&&end<=16000){
+ if(generating&&end>(a.streamLength||0)&&v.startsWith(a.streamPrefix||'')&&end<=16000){
  const prefix=v.slice(0,end);
  const partial=await req(s,'reply',{reply:{id,text:prefix,final:false}});
  if(partial?.ok){a.streamLength=end;a.streamPrefix=prefix;}
@@ -217,6 +217,6 @@ async function importAnswer(s,selected){
  return await deliver(s,r.id,v,true);
  }catch(e){return {ok:false,error:String(e.message)}}finally{s.running=false;scanRoots=null;}
 }
-chrome.runtime.onMessage.addListener((m,s,reply)=>{if(s.id!==chrome.runtime.id)return;if(m.type==='diagnose'){reply({ok:true,live:diagnostic(),automatic:lastDiagnostic});return;}if(m.type==='import'){importAnswer(state,String(m.selected||getSelection()?.toString()||'')).then(reply);return true;}if(m.type==='disconnect'){stop();reply({ok:true});}else if(m.type==='connect'){stop();const a={key:m.key,connection:m.connection,seen:new WeakSet(answers()),last:'',changed:0,stage:''};state=a;a.timer=setInterval(()=>poll(a),500);if(typeof MutationObserver!=='undefined'){a.observer=new MutationObserver(()=>{if(!a.running)poll(a);});a.observer.observe(document.body,{subtree:true,childList:true,characterData:true});}poll(a);reply({ok:true,field:!!field()});}});
+chrome.runtime.onMessage.addListener((m,s,reply)=>{if(s.id!==chrome.runtime.id)return;if(m.type==='diagnose'){reply({ok:true,live:diagnostic(),automatic:lastDiagnostic});return;}if(m.type==='import'){importAnswer(state,String(m.selected||getSelection()?.toString()||'')).then(reply);return true;}if(m.type==='disconnect'){stop();reply({ok:true});}else if(m.type==='connect'){stop();const a={key:m.key,connection:m.connection,seen:new WeakSet(answers()),last:'',changed:0,stage:''};state=a;a.timer=setInterval(()=>poll(a),300);if(typeof MutationObserver!=='undefined'){a.observer=new MutationObserver(()=>{if(!a.running)poll(a);});a.observer.observe(document.body,{subtree:true,childList:true,characterData:true});}poll(a);reply({ok:true,field:!!field()});}});
 window.addEventListener('pagehide',stop);
 })();
