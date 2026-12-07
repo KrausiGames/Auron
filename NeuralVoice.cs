@@ -96,11 +96,11 @@ sealed class NeuralVoice : IDisposable {
    string wav=Path.Combine(Path.GetTempPath(),"auron-"+Guid.NewGuid().ToString("N")+".wav");
    try{
     var psi=new ProcessStartInfo(Exe){WorkingDirectory=Path.GetDirectoryName(Exe)!,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardError=true,StandardInputEncoding=new UTF8Encoding(false),StandardErrorEncoding=new UTF8Encoding(false)};
-    foreach(var arg in new[]{"--model",ModelPath,"--config",await PrepareConfig(ct),"--output_file",wav,"--length_scale",Math.Pow(1.09,-job.Rate).ToString("F3",CultureInfo.InvariantCulture),"--sentence_silence","0.12"})psi.ArgumentList.Add(arg);
+    foreach(var arg in new[]{"--model",ModelPath,"--config",await PrepareConfig(ct),"--output_file",wav,"--length_scale",Math.Clamp(1.18*Math.Pow(1.07,-job.Rate),0.95,2.0).ToString("F3",CultureInfo.InvariantCulture),"--sentence_silence","0.38","--noise_scale","0.45","--noise_w","0.45"})psi.ArgumentList.Add(arg);
     using var p=Process.Start(psi)??throw new IOException("Piper startet nicht.");
     using var registration=ct.Register(()=>{try{if(!p.HasExited)p.Kill(true);}catch{}});
     var stderr=p.StandardError.ReadToEndAsync();
-    await p.StandardInput.WriteLineAsync(job.Text.Normalize(NormalizationForm.FormC).Replace("\r"," ").Replace("\n"," "));p.StandardInput.Close();
+    await p.StandardInput.WriteLineAsync(System.Text.RegularExpressions.Regex.Replace(job.Text.Normalize(NormalizationForm.FormC).Replace("**","").Replace("`","").Replace("\r"," ").Replace("\n"," "), @"\s+", " ").Trim());p.StandardInput.Close();
     await p.WaitForExitAsync(ct);var diagnostic=await stderr;
     if(p.ExitCode!=0||!File.Exists(wav)||new FileInfo(wav).Length<=44)throw new IOException("Piper: "+diagnostic);
     await s.Audio.Writer.WriteAsync(new Audio(wav,job.Text),ct);wav="";
@@ -118,7 +118,7 @@ sealed class NeuralVoice : IDisposable {
      fallback.SpeakAsync(audio.Text);while(fallback.State==System.Speech.Synthesis.SynthesizerState.Speaking)await Task.Delay(50,ct);
     }else{
      using var reader=new AudioFileReader(audio.Path);using var output=new WaveOutEvent{DesiredLatency=100};output.Init(reader);output.Volume=Volume/100f;output.Play();
-     while(output.PlaybackState==PlaybackState.Playing){output.Volume=Volume/100f;await Task.Delay(40,ct);}
+     while(output.PlaybackState==PlaybackState.Playing){output.Volume=Volume/100f;await Task.Delay(40,ct);} await Task.Delay(220,ct);
     }
    }catch(OperationCanceledException){break;}catch(Exception ex){error(ex.Message);}
    finally{if(audio.Path!="")try{File.Delete(audio.Path);}catch{}Interlocked.Decrement(ref s.Count);}
