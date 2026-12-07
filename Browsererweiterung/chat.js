@@ -1,13 +1,20 @@
 (()=>{
-if(globalThis.auronV024)return;globalThis.auronV024=true;
+if(globalThis.auronV025)return;globalThis.auronV025=true;
 let state;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const visible=e=>!!e&&e.getClientRects().length>0;
 const field=()=>{const p=document.querySelector('#prompt-textarea');const a=[p,p?.querySelector('[contenteditable=true],textarea'),...document.querySelectorAll('main [contenteditable=true][role=textbox],main div.ProseMirror[contenteditable=true],main textarea,form [contenteditable=true]')];return a.find(e=>visible(e)&&(e.isContentEditable||e.tagName==='TEXTAREA'||e.tagName==='INPUT'));};
 const txt=e=>(e?.value??e?.innerText??e?.textContent??'').trim();
 const busy=()=>!!document.querySelector('[data-testid="stop-button"],[data-testid="composer-stop-button"],button[aria-label="Stop generating"],button[aria-label="Generierung stoppen"]');
-const users=()=>[...document.querySelectorAll('[data-message-author-role="user"]')];
-const answers=()=>[...document.querySelectorAll('[data-message-author-role="assistant"]')];
+const turns=()=>[...document.querySelectorAll('[data-testid^="conversation-turn-"],article[data-turn],section[data-turn]')];
+const roleNodes=role=>{
+ const direct=[...document.querySelectorAll('[data-message-author-role="'+role+'"]')];
+ if(direct.length)return direct;
+ return turns().filter(e=>e.getAttribute('data-turn')===role||e.querySelector('[data-message-author-role="'+role+'"]')||(role==='assistant'&&e.querySelector('.markdown'))).map(e=>e.querySelector('[data-message-author-role="'+role+'"]')||e);
+};
+const users=()=>roleNodes('user');
+const answers=()=>roleNodes('assistant');
+const answerText=n=>txt(n?.querySelector('.markdown')||n?.querySelector('[data-message-author-role="assistant"]')||n);
 const sendButton=f=>[...document.querySelectorAll('#composer-submit-button,[data-testid="send-button"],[data-testid="composer-submit-button"],button[aria-label="Send prompt"],button[aria-label="Nachricht senden"],button[aria-label="Send"],button[aria-label="Senden"]'),...((f?.closest('form'))?.querySelectorAll('button[type=submit]')??[])].find(b=>visible(b)&&!b.disabled&&b.getAttribute('aria-disabled')!=='true');
 const req=(s,type,extra={})=>chrome.runtime.sendMessage({type,key:s.key,connection:s.connection,...extra});
 async function report(s,stage){if(s.stage===stage)return;s.stage=stage;await req(s,'status',{reply:{stage}});}
@@ -22,9 +29,12 @@ function fill(f,t){
  document.execCommand('insertText',false,t);
  }
 }
-const normalize=t=>t.replace(/\s+/g,' ').trim();
+const normalize=t=>t.normalize('NFKC').replace(/[\u200B-\u200F\uFEFF]/g,'').replace(/\s+/g,' ').trim();
+const comparable=t=>normalize(t).toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+const matches=(actual,expected)=>{const a=comparable(actual),b=comparable(expected);return !!b&&(a===b||a==='du '+b||a==='you said '+b||a==='du hast gesagt '+b||a==='you '+b);};
 const same=(a,b)=>normalize(a)===normalize(b);
-const userKey=e=>e.dataset.messageId||e.closest('[data-message-id]')?.dataset.messageId||null;
+const userKey=e=>e.dataset?.messageId||e.closest?.('[data-message-id]')?.dataset?.messageId||null;
+const answerKey=e=>userKey(e)||e.closest?.('[data-testid^="conversation-turn-"]')?.getAttribute('data-testid')||null;
 async function poll(s){
  if(state!==s||s.running)return;s.running=true;
  try{
@@ -33,14 +43,23 @@ async function poll(s){
  if(!id){s.attempt=null;if(!busy())await report(s,field()?'Chat bereit':'Eingabefeld nicht gefunden');return;}
  let a=s.attempt;
  if(!a||a.id!==id){
- a=s.attempt={id,text:t,beforeCount:users().length,beforeKeys:new Set(users().map(userKey).filter(Boolean)),baseline:new Set(answers()),filled:false,clicked:false,confirmed:false,changed:Date.now(),last:''};
+ a=s.attempt={id,text:t,beforeCount:users().length,beforeKeys:new Set(users().map(userKey).filter(Boolean)),baseline:new Set(answers()),baselineKeys:new Set(answers().map(answerKey).filter(Boolean)),baselineCount:answers().length,baselineText:answerText(answers().at(-1)),filled:false,clicked:false,confirmed:false,changed:Date.now(),last:''};
  if(r.claimed){a.filled=true;a.clicked=true;await report(s,'Frage bereits übernommen – bitte Chat prüfen; kein erneutes Einfügen');}
  }
  if(r.awaiting){a.confirmed=true;}
- const fresh=users().find((e,i)=>(i>=a.beforeCount||(userKey(e)&&!a.beforeKeys.has(userKey(e))))&&same(txt(e),t));
- if(!a.confirmed&&fresh){
+ const fresh=users().find((e,i)=>(i>=a.beforeCount||(userKey(e)&&!a.beforeKeys.has(userKey(e))))&&matches(txt(e),t));
+ const n=answers().at(-1);
+ const v=answerText(n);
+ const isNew=!!n&&(answers().length>a.baselineCount||(answerKey(n)?!a.baselineKeys.has(answerKey(n)):!a.baseline.has(n)&&v!==a.baselineText));
+ const later=!!(fresh&&n&&fresh.compareDocumentPosition(n)&Node.DOCUMENT_POSITION_FOLLOWING);
+ const newUsers=users().filter((e,i)=>i>=a.beforeCount||(userKey(e)&&!a.beforeKeys.has(userKey(e))));
+ // A cleared composer plus a newly generated assistant turn is independent evidence
+ // of submission, even when the website changes the user message markup.
+ const fNow=field();
+ const fallback=a.localClick&&!!fNow&&!txt(fNow)&&isNew&&v&&newUsers.length<=1;
+ if(!a.confirmed&&(fresh||fallback)){
  const res=await req(s,'confirm',{sent:true,reply:{id}});
- if(res?.ok){a.confirmed=true;await report(s,'Gesendet – warte auf Antwort');}
+ if(res?.ok){a.confirmed=true;a.evidence=fresh?'user':'assistant';await report(s,'Gesendet – warte auf Antwort');}
  }
  if(!a.confirmed&&!a.clicked){
  let f=field();
@@ -62,24 +81,20 @@ async function poll(s){
  else{
  const b=sendButton(f);
  if(b&&state===s){
- a.clicked=true;b.click();await report(s,'Sendeklick einmal ausgeführt – warte auf Bestätigung');
+ a.clicked=true;a.localClick=true;a.changed=Date.now();b.click();await report(s,'Sendeklick einmal ausgeführt – warte auf Bestätigung');
  }else await report(s,'Text eingefügt – Sendetaste nicht erkannt; bitte Pfeil manuell klicken');
  }
  }
  }
  if(!a.confirmed&&a.clicked&&Date.now()-a.changed>12000)await report(s,'Senden unbestätigt – Chat prüfen; keine Wiederholung');
- if(a.confirmed){
- const n=answers().at(-1);
- // Only a new assistant turn after this request; never replay chat history.
- if(n&&!a.baseline.has(n)&&fresh&&!!(fresh.compareDocumentPosition(n)&Node.DOCUMENT_POSITION_FOLLOWING)){
- const v=txt(n.querySelector('.markdown')||n);
+ if(a.confirmed&&isNew&&(later||a.evidence==='assistant'||(a.localClick&&newUsers.length<=1&&!!fNow&&!txt(fNow)))){
  if(n!==a.lastNode||v!==a.last||busy()){a.lastNode=n;a.last=v;a.changed=Date.now();}
  else if(v&&Date.now()-a.changed>5000){
  const out=await req(s,'reply',{reply:{id,text:v.slice(0,16000),final:true}});
  if(out?.ok){s.attempt=null;await report(s,'Antwort empfangen');}
  }
  }
- }
+
  }catch(e){try{await report(s,'Browserfehler: '+String(e.message).slice(0,180));}catch{}}finally{s.running=false;}
 }
 chrome.runtime.onMessage.addListener((m,s,reply)=>{if(s.id!==chrome.runtime.id)return;if(m.type==='disconnect'){stop();reply({ok:true});}else if(m.type==='connect'){stop();const a={key:m.key,connection:m.connection,seen:new WeakSet(answers()),last:'',changed:0,stage:''};state=a;a.timer=setInterval(()=>poll(a),1000);poll(a);reply({ok:true,field:!!field()});}});
