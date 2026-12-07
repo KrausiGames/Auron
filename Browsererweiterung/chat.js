@@ -1,27 +1,64 @@
 (()=>{
-if(globalThis.auronV028)return;globalThis.auronV028=true;
+if(globalThis.auronV029)return;globalThis.auronV029=true;
 let state;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const visible=e=>!!e&&e.getClientRects().length>0;
 const field=()=>{const p=document.querySelector('#prompt-textarea');const a=[p,p?.querySelector('[contenteditable=true],textarea'),...document.querySelectorAll('main [contenteditable=true][role=textbox],main div.ProseMirror[contenteditable=true],main textarea,form [contenteditable=true]')];return a.find(e=>visible(e)&&(e.isContentEditable||e.tagName==='TEXTAREA'||e.tagName==='INPUT'));};
 const txt=e=>(e?.value??e?.innerText??e?.textContent??'').trim();
 const busy=()=>[...document.querySelectorAll('[data-testid="stop-button"],[data-testid="composer-stop-button"],button[aria-label="Stop generating"],button[aria-label="Generierung stoppen"]')].some(visible);
-const turns=()=>[...document.querySelectorAll('[data-testid^="conversation-turn-"],article[data-turn],section[data-turn]')];
+// Read the rendered conversation, including open shadow roots. Do not read
+// hidden conversation state, clipboard, cookies or network traffic.
+const roots=()=>{
+ const result=[document];
+ for(let i=0;i<result.length;i++)for(const e of result[i].querySelectorAll('*'))if(e.shadowRoot)result.push(e.shadowRoot);
+ return result;
+};
+const all=q=>roots().flatMap(r=>[...r.querySelectorAll(q)]);
+const TURN='[data-testid^="conversation-turn-"],[data-turn],article,[role="article"]';
+const COPY='[data-testid="copy-turn-action-button"],[data-testid="copy-response-button"],[data-testid="good-response-turn-action-button"],[data-testid="bad-response-turn-action-button"],button[aria-label="Copy response"],button[aria-label="Antwort kopieren"],button[aria-label="Good response"],button[aria-label="Gute Antwort"],button[aria-label="Read aloud"],button[aria-label="Vorlesen"]';
+const BODY='.markdown,.prose,[data-message-content],[data-testid="assistant-message"],[data-testid="message-content"],[class*="markdown"]';
+const unique=nodes=>[...new Set(nodes)].filter(e=>!nodes.some(other=>other!==e&&other.contains?.(e)));
+const turns=()=>all(TURN);
 const roleNodes=role=>{
- const direct=[...document.querySelectorAll('[data-message-author-role="'+role+'"]')];
- if(direct.length)return direct;
- return turns().filter(e=>e.getAttribute('data-turn')===role||e.querySelector('[data-message-author-role="'+role+'"]')||(role==='assistant'&&e.querySelector('.markdown'))).map(e=>e.querySelector('[data-message-author-role="'+role+'"]')||e);
+ const direct=all('[data-message-author-role="'+role+'"],[data-role="'+role+'"],[data-author="'+role+'"],[data-author-role="'+role+'"]');
+ if(direct.length)return unique(direct);
+ return turns().filter(e=>e.getAttribute('data-turn')===role||e.querySelector('[data-message-author-role="'+role+'"]'));
 };
 const users=()=>roleNodes('user');
+function bodyOf(n){
+ const parts=[...((n?.querySelectorAll?.(BODY))??[])];
+ return unique(parts).filter(e=>!e.closest?.('button,[contenteditable=true]'));
+}
+function actionTurns(){
+ const found=[];
+ for(const button of all(COPY)){
+  // Prefer an actual turn container. Otherwise walk up only until a local
+  // response body is found. Never use the page or the entire conversation.
+  let n=button.closest?.(TURN);
+  if(!n){let p=button.parentElement;for(let i=0;p&&i<7;i++,p=p.parentElement){if(['MAIN','BODY','HTML'].includes(p.tagName))break;if(p.querySelector?.(BODY)||p.querySelector?.('p,pre,ul,ol,table,blockquote')){n=p;break;}}}
+  if(n&&!n.querySelector?.('[data-message-author-role="user"],[data-turn="user"]')&&n.getAttribute?.('data-turn')!=='user')found.push(n);
+ }
+ return unique(found);
+}
 const answers=()=>{
- const explicit=roleNodes('assistant');if(explicit.length)return explicit;
- // Fallback restricted to rendered assistant answer formatting in main.
- return [...document.querySelectorAll('main .markdown,main [data-message-author-role="assistant"]')].filter(e=>!e.closest?.('#prompt-textarea,[contenteditable=true]')&&!e.parentElement?.closest?.('.markdown'));
+ const explicit=roleNodes('assistant');
+ const actions=actionTurns();
+ const semantic=turns().filter(e=>e.getAttribute?.('data-turn')!=='user'&&!e.querySelector?.('[data-message-author-role="user"],[data-turn="user"]')&&(e.querySelector?.(BODY)||/^(chatgpt|assistant|assistent)(\\s|:|$)/i.test(txt(e.querySelector?.('h2,h3,[role="heading"]')))));
+ const candidates=unique([...explicit,...actions,...semantic]);
+ if(candidates.length)return candidates.sort((a,b)=>a===b?0:(a.compareDocumentPosition?.(b)&4)?-1:1);
+ // The new client may not have a main element or use conventional roles.
+ // Only accept rendered rich-text blocks outside navigation and composers.
+ return unique(all(BODY)).filter(e=>!e.closest?.('nav,aside,header,footer,form,button,[contenteditable=true],#prompt-textarea,[data-turn="user"],[data-message-author-role="user"]'));
 };
 const answerText=n=>{
  if(!n)return '';
- const parts=[...((n.querySelectorAll?.('.markdown'))??[])].filter(e=>!e.parentElement?.closest?.('.markdown'));
- return parts.length?parts.map(txt).filter(Boolean).join('\n\n'):txt(n.querySelector?.('.markdown')||n.querySelector?.('[data-message-author-role="assistant"]')||n);
+ const parts=bodyOf(n);
+ if(parts.length)return parts.map(txt).filter(Boolean).join('\n\n');
+ const role=n.querySelector?.('[data-message-author-role="assistant"]');
+ if(role)return txt(role);
+ // Strip controls and accessibility headings from action-based containers.
+ if(n.cloneNode){const copy=n.cloneNode(true);for(const e of copy.querySelectorAll('button,svg,nav,form,[role="button"],[aria-hidden="true"],h2.sr-only,h3.sr-only'))e.remove();return txt(copy);}
+ return txt(n);
 };
 const lastAnswer=()=>answers().at(-1);
 const sendButton=f=>[...document.querySelectorAll('#composer-submit-button,[data-testid="send-button"],[data-testid="composer-submit-button"],button[aria-label="Send prompt"],button[aria-label="Nachricht senden"],button[aria-label="Send"],button[aria-label="Senden"]'),...((f?.closest('form'))?.querySelectorAll('button[type=submit]')??[])].find(b=>visible(b)&&!b.disabled&&b.getAttribute('aria-disabled')!=='true');
@@ -113,7 +150,7 @@ async function poll(s){
  const conflict=!!lastUser&&newUsers.includes(lastUser)&&!matches(txt(lastUser),t)&&!(a.localClick&&newUsers.length===1&&n&&(lastUser.compareDocumentPosition(n)&Node.DOCUMENT_POSITION_FOLLOWING));
  const correlated=!!fresh&&later||((a.localClick||a.confirmed)&&!conflict&&newUsers.length<=1);
  if(isNew&&correlated&&(r.claimed||a.owned||a.confirmed)){
- const doneControl=n.closest?.('[data-testid^="conversation-turn-"],article[data-turn],section[data-turn]')?.querySelector?.('[data-testid="copy-turn-action-button"],[data-testid="good-response-turn-action-button"],button[aria-label="Copy response"],button[aria-label="Antwort kopieren"]');
+ const doneControl=n.querySelector?.(COPY)||n.closest?.(TURN)?.querySelector?.(COPY);
  const finished=!!doneControl&&visible(doneControl);
  const generating=busy();
  if(v!==a.last||generating){a.last=v;a.changed=Date.now();}
@@ -124,7 +161,7 @@ async function poll(s){
  if(!out.ok)await report(s,'Rückübertragung abgelehnt: '+out.error);
  }else await report(s,'Antwort erkannt – warte auf Abschluss');
  }else if(a.confirmed||a.clicked||a.owned){
- await report(s,'Automatik: Antworten '+answers().length+' | neu '+(isNew?'ja':'nein')+' | Zuordnung '+(correlated?'ja':'nein')+' | Sendeklick '+(a.localClick?'ja':'nein'));
+ await report(s,'Automatik: Antworten '+answers().length+' | neu '+(isNew?'ja':'nein')+' | Zuordnung '+(correlated?'ja':'nein')+' | Sendeklick '+(a.localClick?'ja':'nein')+' | Antwortaktionen '+all(COPY).length+' | Textblöcke '+all(BODY).length);
  }
 
  }catch(e){try{await report(s,'Browserfehler: '+String(e.message).slice(0,180));}catch{}}finally{s.running=false;}
