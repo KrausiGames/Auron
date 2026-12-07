@@ -25,12 +25,12 @@ class Auron : Form {
  bool claimed, awaiting; string lastReplyId="";
  DateTime seen=DateTime.MinValue, heard=DateTime.MinValue;
  public Auron(){
- Text="Auron Voice 0.2.5"; Size=new Size(1100,760); MinimumSize=new Size(850,600); StartPosition=FormStartPosition.CenterScreen;
+ Text="Auron Voice 0.2.6"; Size=new Size(1100,760); MinimumSize=new Size(850,600); StartPosition=FormStartPosition.CenterScreen;
  BackColor=Color.FromArgb(17,24,39); ForeColor=Color.White; Font=new Font("Segoe UI",11);
  var grid=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(24),ColumnCount=1,RowCount=6};
  Controls.Add(grid); foreach(int h in new[]{65,70,100,100,50})grid.RowStyles.Add(new RowStyle(SizeType.Absolute,h));grid.RowStyles.Add(new RowStyle(SizeType.Percent,100));
  var head=Bar();head.Controls.Add(new Label{Text="AURON / VOICE",Font=new Font("Segoe UI",26,FontStyle.Bold),ForeColor=Color.Turquoise,AutoSize=true});grid.Controls.Add(head);
- var conn=Bar();conn.Controls.Add(B("ChatGPT öffnen",()=>Process.Start(new ProcessStartInfo("https://chatgpt.com"){UseShellExecute=true})));conn.Controls.Add(B("Code kopieren",()=>Clipboard.SetText(key)));status.AutoSize=true;conn.Controls.Add(status);grid.Controls.Add(conn);
+ var conn=Bar();conn.Controls.Add(B("ChatGPT öffnen",()=>Process.Start(new ProcessStartInfo("https://chatgpt.com"){UseShellExecute=true})));conn.Controls.Add(B("Code kopieren",()=>Clipboard.SetText(key)));status.AutoSize=true;status.MaximumSize=new Size(650,0);conn.Controls.Add(status);grid.Controls.Add(conn);
  var opts=Bar();listen.Text="KI-Mikrofon + Auto-Senden";listen.AutoSize=true;listen.CheckedChanged+=(s,e)=>Mic();opts.Controls.Add(listen);pause.Minimum=2;pause.Maximum=30;pause.Value=5;pause.Width=55;opts.Controls.Add(pause);read.Text="Vorlesen";read.Checked=true;read.AutoSize=true;opts.Controls.Add(read);
  var voices=new ComboBox{Width=190,DropDownStyle=ComboBoxStyle.DropDownList};foreach(var v in voice.GetInstalledVoices())if(v.Enabled)voices.Items.Add(v.VoiceInfo.Name);voices.SelectedIndexChanged+=(s,e)=>voice.SelectVoice(voices.Text);if(voices.Items.Count>0)voices.SelectedIndex=0;opts.Controls.Add(voices);
  var vol=new TrackBar{Minimum=0,Maximum=100,Value=80,Width=110,TickStyle=TickStyle.None};voice.Volume=80;vol.ValueChanged+=(s,e)=>voice.Volume=vol.Value;opts.Controls.Add(vol);micStatus.AutoSize=true;micStatus.Text="KI-Mikrofon aus";opts.Controls.Add(micStatus);grid.Controls.Add(opts);
