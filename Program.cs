@@ -25,7 +25,7 @@ class Auron : Form {
  bool claimed, awaiting; string lastReplyId="";
  DateTime seen=DateTime.MinValue, heard=DateTime.MinValue;
  public Auron(){
- Text="Auron Voice 0.2.8"; Size=new Size(1100,760); MinimumSize=new Size(850,600); StartPosition=FormStartPosition.CenterScreen;
+ Text="Auron Voice 0.2.9"; Size=new Size(1100,760); MinimumSize=new Size(850,600); StartPosition=FormStartPosition.CenterScreen;
  BackColor=Color.FromArgb(17,24,39); ForeColor=Color.White; Font=new Font("Segoe UI",11);
  var grid=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(24),ColumnCount=1,RowCount=6};
  Controls.Add(grid); foreach(int h in new[]{65,70,100,100,50})grid.RowStyles.Add(new RowStyle(SizeType.Absolute,h));grid.RowStyles.Add(new RowStyle(SizeType.Percent,100));
