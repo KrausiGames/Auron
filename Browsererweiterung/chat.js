@@ -1,5 +1,5 @@
 (()=>{
-if(globalThis.auronV029)return;globalThis.auronV029=true;
+if(globalThis.auronV030)return;globalThis.auronV030=true;
 let state;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const visible=e=>!!e&&e.getClientRects().length>0;
@@ -183,6 +183,13 @@ async function poll(s){
  const doneControl=n.querySelector?.(COPY)||n.closest?.(TURN)?.querySelector?.(COPY);
  const finished=!!doneControl&&visible(doneControl);
  const generating=busy();
+ const boundaries=[...v.matchAll(/[.!?](?=\s)/g)];
+ const end=boundaries.length?boundaries.at(-1).index+1:0;
+ if(end>(a.streamLength||0)&&v.startsWith(a.streamPrefix||'')&&end<=16000){
+ const prefix=v.slice(0,end);
+ const partial=await req(s,'reply',{reply:{id,text:prefix,final:false}});
+ if(partial?.ok){a.streamLength=end;a.streamPrefix=prefix;}
+ }
  if(v!==a.last||generating){a.last=v;a.changed=Date.now();}
  const stable=Date.now()-a.changed;
  if(!generating&&stable>=(finished?900:2200)){
